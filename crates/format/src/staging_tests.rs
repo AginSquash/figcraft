@@ -4,7 +4,7 @@
 
 use figcraft_doc::Document;
 
-use crate::{save_file, write_file_atomic};
+use crate::{save_file, save_file_with_history, write_file_atomic};
 
 fn dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("figcraft-staging-tests-{name}-{}", std::process::id()));
@@ -135,5 +135,25 @@ fn a_replaced_file_keeps_its_permissions() {
     write_file_atomic(&path, b"new").unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Google Drive uploads a staging file it sees in a synced folder, then takes the rename for that
+/// upload becoming the document: the document gets a new cloud id and loses its version history.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_save_shows_no_staging_file_beside_the_document() {
+    let d = dir("beside");
+    let path = d.join("a.figcraft");
+    std::fs::write(&path, b"old").unwrap();
+    let mut beside = Vec::new();
+    // Runs once the new archive is complete, right before it replaces the document.
+    let look = || {
+        beside = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        Ok(())
+    };
+    save_file_with_history(&Document::new("Mine"), &path, None, &[], &[], &[], look).unwrap();
+    assert_eq!(beside, ["a.figcraft"]);
+    assert_eq!(crate::load_file(&path).unwrap().0.name, "Mine");
     let _ = std::fs::remove_dir_all(&d);
 }

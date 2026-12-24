@@ -778,8 +778,8 @@ pub fn load_native_file(path: impl AsRef<Path>, max: u64) -> Result<Option<figcr
         .map_err(|e| EngineError::Other(e.to_string()))
 }
 
-/// Stream a `.figcraft` archive with history and branches directly to `path` through a sibling
-/// staging file and atomic rename, enforcing automation write roots (#1313). `before_replace` runs
+/// Stream a `.figcraft` archive with history and branches directly to `path` through a staging
+/// file and atomic rename, enforcing automation write roots (#1313). `before_replace` runs
 /// right before the rename and can still refuse it; what it returns is held until the rename is
 /// done. Returns bytes written.
 #[cfg(not(target_arch = "wasm32"))]

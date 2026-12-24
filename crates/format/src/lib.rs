@@ -39,6 +39,8 @@ pub mod rest;
 pub mod sketch;
 mod sketch_api;
 #[cfg(not(target_arch = "wasm32"))]
+mod staging;
+#[cfg(not(target_arch = "wasm32"))]
 mod streaming_save;
 pub mod thumbnail;
 mod version_store;
@@ -951,7 +953,7 @@ fn read_branches<R: std::io::Read + std::io::Seek>(
     out
 }
 
-/// Save atomically: stream to a sibling staging file next to `path`, then rename over it.
+/// Save atomically: stream to a staging file, then rename it over `path`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_file(doc: &Document, path: &std::path::Path, thumbnail_png: Option<&[u8]>) -> Result<(), FormatError> {
     save_file_with_history(doc, path, thumbnail_png, &[], &[], &[], || Ok(()))?;
@@ -959,50 +961,22 @@ pub fn save_file(doc: &Document, path: &std::path::Path, thumbnail_png: Option<&
 }
 
 /// Write `bytes` to `path` through a staging file and one atomic rename, so a reader of `path`
-/// sees either the previous file or the complete new one, never a partial write. The staging file
-/// is a uniquely named sibling (`<path>.tmp-figcraft-<process id>-<counter>`) created exclusively
-/// (`create_new`) and written through its own handle: a file or symlink that already exists at a
-/// staging name is never truncated or followed, and separate writers (also of separate processes)
-/// never share a staging file. On failure only the staging file this call created is removed, and
-/// `path` is replaced only on success. The rename replaces an existing destination on every
-/// platform (`std::fs::rename` uses `MoveFileEx` with `MOVEFILE_REPLACE_EXISTING` on Windows).
+/// sees either the previous file or the complete new one, never a partial write. On failure only
+/// the staging file this call created is removed, and `path` is replaced only on success. The
+/// rename replaces an existing destination on every platform (`std::fs::rename` uses `MoveFileEx`
+/// with `MOVEFILE_REPLACE_EXISTING` on Windows).
 /// (No `sync_all` yet: nothing around here promises durability across a power cut.)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-
-    static STAGING: AtomicU64 = AtomicU64::new(0);
-    // Three tries at a fresh name: the counter is unique within this process, so only a leftover
-    // of a dead process that now shares our process id can collide, and the next counter won't.
-    for _ in 0..3 {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(format!(".tmp-figcraft-{}-{}", std::process::id(), STAGING.fetch_add(1, Relaxed)));
-        let tmp = std::path::PathBuf::from(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(mut file) => {
-                // The replacement keeps the destination's permissions from the start, so a private
-                // file's content is never readable under default ones (the open handle still writes).
-                if let Ok(old) = std::fs::metadata(path) {
-                    let _ = file.set_permissions(old.permissions());
-                }
-                if let Err(e) = file.write_all(bytes) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e);
-                }
-                return match std::fs::rename(&tmp, path) {
-                    Ok(()) => Ok(()),
-                    // Leave nothing behind when the file can't take its place.
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&tmp);
-                        Err(e)
-                    }
-                };
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
+    let (tmp, mut file) = staging::create(path)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    let replaced = written.and_then(|()| std::fs::rename(&tmp, path));
+    if replaced.is_err() {
+        // Leave nothing behind when the file can't take its place.
+        let _ = std::fs::remove_file(&tmp);
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free staging name next to the file"))
+    replaced
 }
 
 /// Extract `(hash -> (width, height))` from the `imageIndex` array in `document.json` without
