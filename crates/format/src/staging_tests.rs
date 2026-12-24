@@ -4,7 +4,7 @@
 
 use figcraft_doc::Document;
 
-use crate::{save_file, save_file_with_history, write_file_atomic};
+use crate::{save_file, write_file_atomic};
 
 fn dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("figcraft-staging-tests-{name}-{}", std::process::id()));
@@ -138,22 +138,26 @@ fn a_replaced_file_keeps_its_permissions() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// Google Drive uploads a staging file it sees in a synced folder, then takes the rename for that
+/// Google Drive uploads a staging file it sees beside the document, then takes the rename for that
 /// upload becoming the document: the document gets a new cloud id and loses its version history.
+/// Elsewhere the staging file is made in the document's folder, to take its group and access list.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_save_shows_no_staging_file_beside_the_document() {
-    let d = dir("beside");
-    let path = d.join("a.figcraft");
-    std::fs::write(&path, b"old").unwrap();
-    let mut beside = Vec::new();
-    // Runs once the new archive is complete, right before it replaces the document.
-    let look = || {
-        beside = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
-        Ok(())
+fn only_cloud_storage_gets_no_staging_file_beside_the_document() {
+    let d = dir("cloud");
+    let (cloud, shared, link) = (d.join("CloudStorage"), d.join("Shared"), d.join("Link"));
+    let drive = cloud.join("Drive");
+    std::fs::create_dir_all(&drive).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    assert!(symlink(&link, &drive));
+    let staged = |folder: &std::path::Path| {
+        let (tmp, _) = crate::staging::create_with(&folder.join("a.figcraft"), Some(&cloud)).unwrap();
+        let beside = std::fs::read_dir(folder).unwrap().count() > 0;
+        std::fs::remove_file(tmp).unwrap();
+        beside
     };
-    save_file_with_history(&Document::new("Mine"), &path, None, &[], &[], &[], look).unwrap();
-    assert_eq!(beside, ["a.figcraft"]);
-    assert_eq!(crate::load_file(&path).unwrap().0.name, "Mine");
+    assert!(!staged(&drive));
+    assert!(!staged(&link), "a link into cloud storage is cloud storage too");
+    assert!(staged(&shared));
     let _ = std::fs::remove_dir_all(&d);
 }
